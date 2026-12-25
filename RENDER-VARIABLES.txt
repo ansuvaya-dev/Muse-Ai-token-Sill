@@ -1,7 +1,2 @@
 BOT_TOKEN
-ADMIN_KEY
-GROUP_CHAT_ID (optional, group-e /admin diye admin hoile group auto set hobe)
 FIREBASE_DATABASE_URL
-ADMIN_CHAT_ID (optional, khali rakhle prothom /start deya user admin hobe)
-MUSE_REFERRAL_CODE (optional, na dileo bot cholbe)
-MUSE_REFERRAL_LINK (optional)

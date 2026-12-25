@@ -24,7 +24,7 @@ function esc(value) {
     .replaceAll('"', "&quot;");
 }
 
-const REQUIRED = ["BOT_TOKEN", "ADMIN_KEY"];
+const REQUIRED = ["BOT_TOKEN"];
 
 function missing(env) {
   return REQUIRED.filter((name) => !env[name]);
@@ -34,6 +34,12 @@ function configured(env) {
   return missing(env).length === 0;
 }
 
+async function secretOf(env) {
+  if (env.ADMIN_KEY) return env.ADMIN_KEY;
+  const data = new TextEncoder().encode("ansu-bot-" + (env.BOT_TOKEN || ""));
+  const hash = await crypto.subtle.digest("SHA-256", data);
+  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 48);
+}
 async function telegram(env, method, payload) {
   const send = async (body) => {
     const res = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, {
@@ -396,6 +402,16 @@ async function handleUpdate(env, update) {
   });
 }
 
+export async function autoSetup(env) {
+  const base = env.RENDER_EXTERNAL_URL;
+  if (!base || !env.BOT_TOKEN) return;
+  await telegram(env, "setWebhook", { url: `${base.replace(/\/$/, "")}/telegram`, secret_token: await secretOf(env), allowed_updates: ["message", "callback_query"] });
+  await telegram(env, "setMyCommands", { commands: [
+    { command: "start", description: "Bot shuru koro" },
+    { command: "admin", description: "Admin panel" },
+    { command: "id", description: "Chat ID dekho" },
+  ] });
+}
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -414,14 +430,14 @@ export default {
     }
 
     if (url.pathname === "/setup") {
-      if (!env.ADMIN_KEY || url.searchParams.get("key") !== env.ADMIN_KEY) {
+      if (env.ADMIN_KEY && url.searchParams.get("key") !== env.ADMIN_KEY) {
         return new Response("Wrong key.", { status: 403 });
       }
       if (!env.BOT_TOKEN) return new Response("BOT_TOKEN bosano nai.", { status: 500 });
       const webhookUrl = `${url.origin}/telegram`;
       const result = await telegram(env, "setWebhook", {
         url: webhookUrl,
-        secret_token: env.ADMIN_KEY,
+        secret_token: await secretOf(env),
         allowed_updates: ["message", "callback_query"],
       });
       if (result.ok) {
@@ -449,7 +465,7 @@ export default {
     }
 
     if (url.pathname === "/telegram" && request.method === "POST") {
-      if (env.ADMIN_KEY && request.headers.get("x-telegram-bot-api-secret-token") !== env.ADMIN_KEY) {
+      if (request.headers.get("x-telegram-bot-api-secret-token") !== await secretOf(env)) {
         return new Response("Forbidden", { status: 403 });
       }
       if (!configured(env)) return new Response("Not configured", { status: 500 });

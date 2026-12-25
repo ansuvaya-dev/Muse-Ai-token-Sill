@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import worker from "./bot.js";
+import worker, { autoSetup } from "./bot.js";
 
 const port = process.env.PORT || 3000;
 createServer(async (req, res) => {
@@ -21,4 +21,4 @@ createServer(async (req, res) => {
     res.writeHead(500, { "content-type": "text/plain" });
     res.end("Server error");
   }
-}).listen(port, () => console.log(`Bot server running on port ${port}`));
+}).listen(port, async () => { console.log(`Bot server running on port ${port}`); try { await autoSetup(process.env); console.log("Webhook auto setup done"); } catch (e) { console.error("Webhook setup failed", e); } });
