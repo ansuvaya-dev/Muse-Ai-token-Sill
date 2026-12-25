@@ -1,0 +1,11 @@
+Firebase setup (shohoj):
+1. Realtime Database rules e bot_state true kore dao:
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "bot_state": { ".read": true, ".write": true }
+  }
+}
+2. Render e sudhu FIREBASE_DATABASE_URL bosao.
+API key, bot email, bot password lagbe na.
