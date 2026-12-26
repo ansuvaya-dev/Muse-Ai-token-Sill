@@ -193,6 +193,23 @@ function howMessage(env) {
   };
 }
 
+function mainKeyboard(env, state, userId) {
+  const rows = [
+    [{ text: "📩 Submit Code" }, { text: "🎁 Referral Code" }],
+    [{ text: "❓ How to Redeem" }, { text: "👤 My Account" }],
+    [{ text: "ℹ️ About" }, { text: "🆘 Help" }],
+  ];
+  if (isAdmin(env, userId, state)) rows.push([{ text: "🛠 Admin Panel" }, { text: "📊 Statistics" }]);
+  return { keyboard: rows, resize_keyboard: true, is_persistent: true };
+}
+function welcomeMessage(env, state, msg) {
+  const name = esc((msg.from && msg.from.first_name) || "friend");
+  return {
+    text: ["👋 <b>Welcome, " + name + "!</b>", "", "🎁 <b>Muse AI Referral Bot</b>", "", "Tap <b>📩 Submit Code</b> and send your Muse invite link or code. It will auto-forward to our group, and new users can redeem it within 48 hours.", "", "Use the buttons below 👇"].join("\n"),
+    reply_markup: mainKeyboard(env, state, msg.from && msg.from.id),
+  };
+}
+
 async function handleUpdate(env, update) {
   if (update.my_chat_member) {
     const m = update.my_chat_member;
@@ -361,6 +378,34 @@ async function handleUpdate(env, update) {
     await telegram(env, "sendMessage", { chat_id: msg.chat.id, text: `Chat ID: ${msg.chat.id}` });
     return;
   }
+
+  const btnText = String(msg.text || "").trim();
+  if (["📩 Submit Code", "🎁 Referral Code", "❓ How to Redeem", "👤 My Account", "ℹ️ About", "🆘 Help", "🛠 Admin Panel", "📊 Statistics"].includes(btnText)) {
+    const state = await loadState(env);
+    const kb = mainKeyboard(env, state, msg.from && msg.from.id);
+    if (btnText === "📩 Submit Code") {
+      await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: "📩 <b>Submit your code</b>\n\nPaste your Muse invite link or code here and send it. It will auto-forward to the group.\n\nOnly muse.ai links or codes. Never send a password or OTP.", reply_markup: kb });
+    } else if (btnText === "🎁 Referral Code") {
+      const out = codeMessage(env);
+      await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: out.text, reply_markup: kb });
+    } else if (btnText === "❓ How to Redeem") {
+      const out = howMessage(env);
+      await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: out.text, reply_markup: kb });
+    } else if (btnText === "👤 My Account") {
+      const mine = state.subs.filter((x) => String(x.userId) === String(msg.from && msg.from.id));
+      await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: ["👤 <b>My Account</b>", "", `Name: ${esc((msg.from && msg.from.first_name) || "-")}`, `Username: ${msg.from && msg.from.username ? "@" + esc(msg.from.username) : "-"}`, `User ID: <code>${esc(String((msg.from && msg.from.id) || "-"))}</code>`, `Submitted codes: ${mine.length}`].join("\n"), reply_markup: kb });
+    } else if (btnText === "ℹ️ About") {
+      await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: "ℹ️ <b>About</b>\n\nSubmit your Muse invite link or code and it auto-forwards to our group. New users redeem within 48 hours and Muse credits the reward under its offer terms.\n\nDEV Ansu", reply_markup: kb });
+    } else if (btnText === "🆘 Help") {
+      await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: "🆘 <b>Help</b>\n\n1. Tap 📩 Submit Code\n2. Paste your Muse invite link or code\n3. It auto-forwards to the group\n\nNew users: redeem in Muse &gt; Settings &gt; Redeem referral code within 48 hours.", reply_markup: kb });
+    } else if (isAdmin(env, msg.from && msg.from.id, state)) {
+      const out = adminPanel(env, state);
+      await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", ...out });
+    } else {
+      await telegram(env, "sendMessage", { chat_id: msg.chat.id, text: "⛔ This panel is for admins only.", reply_markup: kb });
+    }
+    return;
+  }
   const directLink = String(msg.text || "").match(/https:\/\/[^\s]+/);
   if (text.startsWith("/submit") || text.startsWith("/mycode") || (!isGroup && directLink)) {
     const raw = String(msg.text || "").trim();
@@ -413,7 +458,13 @@ async function handleUpdate(env, update) {
     }
   }
   const isHow = text.startsWith("/how") || text.startsWith("/help");
-  const out = isHow ? howMessage(env) : codeMessage(env);
+  let out;
+  if (text.startsWith("/start") || text.startsWith("/menu")) {
+    const state = await loadState(env);
+    out = welcomeMessage(env, state, msg);
+  } else {
+    out = isHow ? howMessage(env) : codeMessage(env);
+  }
   await telegram(env, "sendMessage", {
     chat_id: msg.chat.id,
     parse_mode: "HTML",
