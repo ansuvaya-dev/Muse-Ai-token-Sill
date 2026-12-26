@@ -147,13 +147,14 @@ async function notifyChannel(env, state, text) {
 function adminPanel(env, state) {
   const paused = state.settings.paused;
   return {
-    text: ["🛠 <b>Admin Panel</b>", "", `Total submissions: ${state.subs.length}`, `Forwarded to group: ${state.forwarded}`, `Forward: ${paused ? "⏸ Paused" : "▶️ On"}`, `Blocked users: ${state.settings.blocked.length} users`, `Group: ${groupIdOf(env, state) ? "✅ connected — submitted links auto-forward to the group" : "❌ not connected — tap Add group below"}`, `Data storage: ${firebaseReady(env) ? "Firebase" : env.BOT_KV ? "permanent (KV)" : "temporary"}`].join("\n"),
+    text: ["🛠 <b>Admin Panel</b>", "", `Total submissions: ${state.subs.length}`, `Forwarded to group: ${state.forwarded}`, `Forward: ${paused ? "⏸ Paused" : "▶️ On"}`, `Blocked users: ${state.settings.blocked.length} users`, `Group: ${groupIdOf(env, state) ? "✅ connected" : "❌ not connected — tap Add group below"}`, `Channel: ${state.settings.channelId ? "✅ connected — New Order posts there" : "❌ not connected — tap Add channel below"}`, `Force Join: ${state.settings.forceJoin ? "🔓 ON — users must join group + channel" : "🔒 OFF"}`, `Data storage: ${firebaseReady(env) ? "Firebase" : env.BOT_KV ? "permanent (KV)" : "temporary"}`].join("\n"),
     reply_markup: { inline_keyboard: [
       [{ text: "📊 Stats", callback_data: "admin_stats", style: "primary" }, { text: "📩 Latest submissions", callback_data: "admin_list", style: "primary" }],
       [{ text: paused ? "▶️ Resume forwarding" : "⏸ Pause forwarding", callback_data: "admin_toggle", style: paused ? "success" : "danger" }],
       [{ text: "🔁 Refer to group", callback_data: "admin_refer", style: "success" }, { text: "🚫 Block list", callback_data: "admin_blocked", style: "primary" }],
       [{ text: "📢 Group message", callback_data: "admin_broadcast", style: "primary" }, { text: "⚙️ Settings", callback_data: "admin_settings", style: "primary" }],
-      [{ text: "➕ Add group", callback_data: "admin_addgroup", style: "success" }, { text: "👑 Make admin", callback_data: "admin_make", style: "primary" }],
+      [{ text: "➕ Add group", callback_data: "admin_addgroup", style: "success" }, { text: "📣 Add channel", callback_data: "admin_addchannel", style: "success" }],
+      [{ text: state.settings.forceJoin ? "🔓 Force Join: ON" : "🔒 Force Join: OFF", callback_data: "admin_forcejoin", style: state.settings.forceJoin ? "success" : "danger" }, { text: "👑 Make admin", callback_data: "admin_make", style: "primary" }],
       [{ text: "🗑 Delete all data", callback_data: "admin_clear", style: "danger" }],
     ]},
   };
@@ -374,13 +375,20 @@ async function handleUpdate(env, update) {
         }
       } else if (cb.data === "admin_addgroup") {
         out = { text: ["➕ <b>Add group</b>", "", groupIdOf(env, state) ? "✅ Group is connected. Submitted links auto-forward to the group." : "❌ No group connected yet.", "", "1. Add this bot to your Telegram group", "2. The bot auto-connects that group", "3. After that, every submitted link auto-forwards to the group", "", "To change the group, add the bot to the new group and send /admin there."].join("\n"), reply_markup: adminPanel(env, state).reply_markup };
+      } else if (cb.data === "admin_forcejoin") {
+        state.settings.forceJoin = !state.settings.forceJoin;
+        await saveState(env, state);
+        out = adminPanel(env, state);
+        out.text = (state.settings.forceJoin ? "🔒 Force Join is ON. Users must join the group and channel and tap Verify Join, or the bot stays locked.\n\n" : "🔓 Force Join is OFF. Anyone can use the bot.\n\n") + out.text;
+      } else if (cb.data === "admin_addchannel") {
+        out = { text: ["📣 <b>Add Channel</b>", "", state.settings.channelId ? "✅ Channel is connected. New orders auto-post there." : "❌ No channel connected yet.", "", "1. Open your Telegram channel", "2. Channel name > Administrators > Add Admin", "3. Add this bot as admin (Post messages permission on)", "4. The bot auto-connects the channel", "", "After that, every new submission posts <b>🆕 New Order</b> in the channel, and completed referrals post there too."].join("\n"), reply_markup: adminPanel(env, state).reply_markup };
       } else if (cb.data === "admin_make") {
         const admins = [...new Set([state.settings.adminId, ...(state.settings.admins || [])].filter(Boolean).map(String))];
         out = { text: ["👑 <b>Make admin</b>", "", "Current admins:", ...admins.map((x) => `• <code>${esc(x)}</code>`), "", "To add a new admin, send:", "<code>/addadmin USER_ID</code>", "", "To remove an admin, send:", "<code>/removeadmin USER_ID</code>"].join("\n"), reply_markup: adminPanel(env, state).reply_markup };
       } else if (cb.data === "admin_broadcast") {
         out = { text: "📢 To send a group message, send:\n\n<code>/broadcast YOUR_MESSAGE</code>", reply_markup: adminPanel(env, state).reply_markup };
       } else if (cb.data === "admin_settings") {
-        out = { text: ["⚙️ <b>Settings</b>", "", `Forward: ${state.settings.paused ? "paused" : "on"}`, `Group: ${groupIdOf(env, state) ? "✅ connected — submitted links auto-forward to the group" : "❌ not connected — tap Add group below"}`, `Data: ${firebaseReady(env) ? "Firebase" : "not set"}`, `Admin (${esc(env.ADMIN_CHAT_ID || state.settings.adminId || "not set")})`, `Block: ${state.settings.blocked.length} users`, "", "Block: /block USER_ID", "Unblock: /unblock USER_ID", "Group message: /broadcast MESSAGE"].join("\n"), reply_markup: adminPanel(env, state).reply_markup };
+        out = { text: ["⚙️ <b>Settings</b>", "", `Forward: ${state.settings.paused ? "paused" : "on"}`, `Group: ${groupIdOf(env, state) ? "✅ connected" : "❌ not connected — tap Add group below"}`, `Channel: ${state.settings.channelId ? "✅ connected — New Order posts there" : "❌ not connected — tap Add channel below"}`, `Force Join: ${state.settings.forceJoin ? "🔓 ON — users must join group + channel" : "🔒 OFF"}`, `Data: ${firebaseReady(env) ? "Firebase" : "not set"}`, `Admin (${esc(env.ADMIN_CHAT_ID || state.settings.adminId || "not set")})`, `Block: ${state.settings.blocked.length} users`, "", "Block: /block USER_ID", "Unblock: /unblock USER_ID", "Group message: /broadcast MESSAGE"].join("\n"), reply_markup: adminPanel(env, state).reply_markup };
       } else if (cb.data === "admin_clear") {
         out = { text: "🗑 Delete all submission data? Tap below to confirm.", reply_markup: { inline_keyboard: [[{ text: "✅ Yes, delete all", callback_data: "admin_clear_yes", style: "danger" }],[{ text: "⬅️ No, back to panel", callback_data: "admin_stats", style: "primary" }]] } };
       } else if (cb.data === "admin_clear_yes") {
