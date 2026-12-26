@@ -126,15 +126,23 @@ function isAdmin(env, userId, state) {
   return Array.isArray(state.settings.admins) && state.settings.admins.map(String).includes(String(userId));
 }
 function groupIdOf(env, state) { return env.GROUP_CHAT_ID || (state && state.settings && state.settings.groupId) || null; }
-async function forwardToGroup(env, who, value, state) {
+async function forwardToGroup(env, who, value, state, at) {
   const isLink = /^https:\/\//.test(value);
   return telegram(env, "sendMessage", {
     chat_id: groupIdOf(env, state),
     parse_mode: "HTML",
     disable_web_page_preview: true,
-    text: ["🎁 <b>Muse referral " + (isLink ? "link" : "code") + "</b>", "", `${isLink ? "Link" : "Code"} from: ${esc(who)}`, isLink ? esc(value) : `<code>${esc(value)}</code>`, "", "New user? Join with this link, then redeem in the Muse app: Settings &gt; Redeem referral code, within 48 hours.", "⚠️ The admin and bot cannot auto-redeem in anyone's account. Tokens come from Muse under its offer terms, no guarantee."].join("\n"),
-    ...(isLink ? { reply_markup: { inline_keyboard: [[premiumBtn(env, "EMOJI_JOIN_ID", "🚀", "Join Muse AI", { url: value }, "success")]] } } : {}),
+    text: ["🎁 <b>Muse referral " + (isLink ? "link" : "code") + "</b>", "", `${isLink ? "Link" : "Code"} from: ${esc(who)}`, isLink ? esc(value) : `<code>${esc(value)}</code>`, "", "New user? Join with this link, then redeem in the Muse app: Settings &gt; Redeem referral code, within 48 hours.", "⏳ Status: Pending — after joining and redeeming, tap the Confirm button below.", "⚠️ The admin and bot cannot auto-redeem in anyone's account. Tokens come from Muse under its offer terms, no guarantee."].join("\n"),
+    reply_markup: { inline_keyboard: [
+      ...(isLink ? [[premiumBtn(env, "EMOJI_JOIN_ID", "🚀", "Join Muse AI", { url: value }, "success")]] : []),
+      ...(at ? [[{ text: "✅ Completed — I Joined & Redeemed", callback_data: `confirm_${at}`, style: "success" }]] : []),
+    ] },
   });
+}
+async function notifyChannel(env, state, text) {
+  if (state && state.settings && state.settings.channelId) {
+    await telegram(env, "sendMessage", { chat_id: state.settings.channelId, parse_mode: "HTML", disable_web_page_preview: true, text });
+  }
 }
 function adminPanel(env, state) {
   const paused = state.settings.paused;
@@ -207,8 +215,9 @@ function adminKeyboard(state) {
   return { keyboard: [
     [{ text: "📊 Statistics" }, { text: "📩 Submissions" }],
     [{ text: "🔁 Refer to Group" }, { text: "➕ Add Group" }],
-    [{ text: "👑 Make Admin" }, { text: "🚫 Block List" }],
-    [{ text: "📢 Broadcast" }, { text: "⚙️ Settings" }],
+    [{ text: "📣 Add Channel" }, { text: "👑 Make Admin" }],
+    [{ text: "🚫 Block List" }, { text: "📢 Broadcast" }],
+    [{ text: state && state.settings && state.settings.forceJoin ? "🔓 Force Join: ON" : "🔒 Force Join: OFF" }, { text: "⚙️ Settings" }],
     [{ text: paused ? "▶️ Resume Forward" : "⏸ Pause Forward" }, { text: "🗑 Delete Data" }],
     [{ text: "⬅️ Main Menu" }],
   ], resize_keyboard: true, is_persistent: true };
@@ -222,15 +231,57 @@ function welcomeMessage(env, state, msg) {
   };
 }
 
+async function chatInviteLink(env, chatId, username) {
+  if (username) return "https://t.me/" + username;
+  const chat = await telegram(env, "getChat", { chat_id: chatId });
+  if (chat.ok && chat.result) {
+    if (chat.result.username) return "https://t.me/" + chat.result.username;
+    if (chat.result.invite_link) return chat.result.invite_link;
+  }
+  const exp = await telegram(env, "exportChatInviteLink", { chat_id: chatId });
+  return exp.ok ? exp.result : null;
+}
+async function forceJoinMissing(env, state, userId) {
+  if (!state.settings.forceJoin) return [];
+  if (isAdmin(env, userId, state)) return [];
+  const targets = [];
+  const gid = groupIdOf(env, state);
+  if (gid) targets.push({ id: gid, username: state.settings.groupUsername, label: "👥 Join Group" });
+  if (state.settings.channelId) targets.push({ id: state.settings.channelId, username: state.settings.channelUsername, label: "📣 Join Channel" });
+  const missing = [];
+  for (const t of targets) {
+    const r = await telegram(env, "getChatMember", { chat_id: t.id, user_id: userId });
+    const status = r.ok && r.result && r.result.status;
+    if (!["member", "administrator", "creator", "restricted"].includes(status)) {
+      missing.push({ ...t, url: await chatInviteLink(env, t.id, t.username) });
+    }
+  }
+  return missing;
+}
+async function sendForceJoin(env, chatId, missing) {
+  const rows = missing.filter((m) => m.url).map((m) => [{ text: m.label, url: m.url, style: "primary" }]);
+  rows.push([{ text: "✅ Verify Join", callback_data: "verify_join", style: "success" }]);
+  await telegram(env, "sendMessage", { chat_id: chatId, parse_mode: "HTML", text: ["🔒 <b>Bot Locked</b>", "", "To use this bot, first join our group and channel below.", "After joining, tap <b>✅ Verify Join</b>.", "", "Join na korle bot unlock hobe na."].join("\n"), reply_markup: { inline_keyboard: rows } });
+}
 async function handleUpdate(env, update) {
   if (update.my_chat_member) {
     const m = update.my_chat_member;
     const chat = m.chat || {};
     const status = m.new_chat_member && m.new_chat_member.status;
-    if (chat.type === "group" || chat.type === "supergroup") {
+    if (chat.type === "channel") {
+      const state = await loadState(env);
+      if (["administrator", "creator"].includes(status)) {
+        state.settings.channelId = String(chat.id); state.settings.channelUsername = chat.username || null; state.settings.channelTitle = chat.title || "Channel";
+        await saveState(env, state);
+        await telegram(env, "sendMessage", { chat_id: chat.id, text: "✅ Channel connected. New referral orders and completed referrals will auto-post here." });
+      } else if ((status === "left" || status === "kicked") && String(state.settings.channelId) === String(chat.id)) {
+        state.settings.channelId = null;
+        await saveState(env, state);
+      }
+    } else if (chat.type === "group" || chat.type === "supergroup") {
       const state = await loadState(env);
       if (["member", "administrator", "creator"].includes(status)) {
-        state.settings.groupId = String(chat.id);
+        state.settings.groupId = String(chat.id); state.settings.groupUsername = chat.username || null; state.settings.groupTitle = chat.title || "Group";
         await saveState(env, state);
         await telegram(env, "sendMessage", { chat_id: chat.id, text: "✅ Group connected. Submitted Muse referral links will auto-forward here.\n\nAdmin: send /admin in this group to open the admin panel." });
       } else if ((status === "left" || status === "kicked") && String(state.settings.groupId) === String(chat.id)) {
@@ -262,6 +313,35 @@ async function handleUpdate(env, update) {
       }
       return;
     }
+
+    if (cb.data === "verify_join") {
+      const state = await loadState(env);
+      const missing = await forceJoinMissing(env, state, cb.from && cb.from.id);
+      if (missing.length) { await sendForceJoin(env, chatId, missing); return; }
+      const fakeMsg = { chat: { id: chatId, type: "private" }, from: cb.from };
+      const out = welcomeMessage(env, state, fakeMsg);
+      await telegram(env, "sendMessage", { chat_id: chatId, parse_mode: "HTML", text: "✅ Verified! Bot unlocked.\n\n" + out.text, reply_markup: out.reply_markup });
+      return;
+    }
+    if (String(cb.data || "").startsWith("confirm_")) {
+      const state = await loadState(env);
+      const at = Number(String(cb.data).replace("confirm_", ""));
+      const sub = state.subs.find((x) => x.at === at);
+      if (!sub) { await telegram(env, "sendMessage", { chat_id: chatId, text: "❌ This referral was not found." }); return; }
+      if (String(cb.from && cb.from.id) === String(sub.userId)) {
+        await telegram(env, "sendMessage", { chat_id: chatId, text: "⛔ You cannot confirm your own referral. A new user who joined with your link must tap Confirm." });
+        return;
+      }
+      if (sub.approved) { await telegram(env, "sendMessage", { chat_id: chatId, text: "✅ This referral is already confirmed and approved." }); return; }
+      sub.approved = true;
+      sub.confirmedBy = cb.from && cb.from.username ? "@" + cb.from.username : String((cb.from && cb.from.id) || "");
+      sub.confirmedAt = Date.now();
+      await saveState(env, state);
+      await telegram(env, "sendMessage", { chat_id: chatId, text: `✅ <b>Referral accepted!</b>\n\n${esc(sub.who)}'s referral was confirmed by ${esc(sub.confirmedBy)}. Status: <b>Approved / Completed</b> 🎉`, parse_mode: "HTML" });
+      await notifyChannel(env, state, ["✅ <b>Order Completed</b>", "", `${esc(sub.who)}'s referral was confirmed by ${esc(sub.confirmedBy)}.`, "Status: <b>Approved / Completed</b> 🎉"].join("\n"));
+      if (sub.userId) await telegram(env, "sendMessage", { chat_id: sub.userId, text: `🎉 Your referral was accepted!\n\n${sub.confirmedBy} joined with your link and confirmed. Your referral status is now: ✅ Approved / Completed.\n\nCheck 👤 My Account in the bot. Tokens come from Muse under its offer terms.` });
+      return;
+    }
     if (String(cb.data || "").startsWith("admin_")) {
       const state = await loadState(env);
       if (!isAdmin(env, cb.from && cb.from.id, state)) {
@@ -286,8 +366,10 @@ async function handleUpdate(env, update) {
         } else if (!groupIdOf(env, state)) {
           out = { text: "Group is not set yet. Send /admin in the group first.", reply_markup: adminPanel(env, state).reply_markup };
         } else {
-          const sent = await forwardToGroup(env, sub.who, sub.value, state);
-          if (sent.ok) { sub.referred = true; state.forwarded += 1; await saveState(env, state); }
+          const sent = await forwardToGroup(env, sub.who, sub.value, state, sub.at);
+          if (sent.ok) { sub.referred = true; state.forwarded += 1; await saveState(env, state);
+            if (sub.userId) await telegram(env, "sendMessage", { chat_id: sub.userId, text: "🔁 Your Muse referral link was referred to the group again by the admin.\n\nNew users can now join and redeem it within 48 hours. Tokens come from Muse when someone redeems." });
+          }
           out = { text: sent.ok ? `✅ ${esc(sub.who)}'s link was referred to the group.` : "❌ Could not send to the group.", reply_markup: adminPanel(env, state).reply_markup };
         }
       } else if (cb.data === "admin_addgroup") {
@@ -320,7 +402,7 @@ async function handleUpdate(env, update) {
       await telegram(env, "sendMessage", { chat_id: chatId, parse_mode: "HTML", disable_web_page_preview: true, ...out });
       return;
     }
-    const out = cb.data === "how" ? howMessage(env) : cb.data === "submit" ? { text: "📩 To send your Muse referral link or code to the group, send:\n\n<code>/submit YOUR_LINK</code>\n\nOnly send a Muse invite link or code, never a password or OTP. It auto-forwards to the group. Tokens come from Muse when a new user redeems; no guarantee." } : codeMessage(env);
+    const out = cb.data === "how" ? howMessage(env) : cb.data === "submit" ? { text: "📩 <b>Submit your code</b>\n\nJust paste your Muse invite link or code here and send it — no command needed. It will auto-forward to the group.\n\nOnly muse.ai links or codes. Never send a password or OTP." } : codeMessage(env);
     await telegram(env, "sendMessage", {
       chat_id: chatId,
       parse_mode: "HTML",
@@ -334,6 +416,26 @@ async function handleUpdate(env, update) {
   const text = String(msg.text || "").trim().toLowerCase();
   // Group e spam na hok: group e sudhu command e reply dibe, private chat e jekono message ei code dibe.
   const isGroup = msg.chat.type === "group" || msg.chat.type === "supergroup";
+
+  if (isGroup && !(msg.from && msg.from.is_bot)) {
+    const body = String(msg.text || msg.caption || "");
+    const links = body.match(/(?:https?:\/\/[^\s]+|www\.[^\s]+|\b[a-z0-9-]+\.(?:com|net|org|io|me|gg|xyz|top|site|online|link|app|dev|co|bd|info|biz|tv|live|click|store|shop|pro|ai)(?:\/[^\s]*)?)/gi) || [];
+    const entities = [...(msg.entities || []), ...(msg.caption_entities || [])];
+    const entityLinks = entities.filter((e) => e.type === "url" || e.type === "text_link").map((e) => e.url || body.slice(e.offset, e.offset + e.length));
+    const all = [...links, ...entityLinks];
+    const bad = all.some((l) => {
+      try { const u = new URL(/^https?:\/\//i.test(l) ? l : "https://" + l); return !(u.hostname === "muse.ai" || u.hostname.endsWith(".muse.ai")); }
+      catch { return true; }
+    });
+    if (bad) {
+      const state = await loadState(env);
+      if (!isAdmin(env, msg.from && msg.from.id, state)) {
+        await telegram(env, "deleteMessage", { chat_id: msg.chat.id, message_id: msg.message_id });
+        await telegram(env, "sendMessage", { chat_id: msg.chat.id, text: `⛔ ${msg.from && msg.from.username ? "@" + msg.from.username : "User"}, only Muse referral links are allowed in this group. Other links were deleted.` });
+        return;
+      }
+    }
+  }
   if (isGroup && !text.startsWith("/")) return;
   if (text.startsWith("/admin") || text.startsWith("/block") || text.startsWith("/unblock") || text.startsWith("/broadcast") || text.startsWith("/addadmin") || text.startsWith("/removeadmin")) {
     const state = await loadState(env);
@@ -391,8 +493,15 @@ async function handleUpdate(env, update) {
     return;
   }
 
+  if (!isGroup && msg.from && !text.startsWith("/admin")) {
+    const gateState = await loadState(env);
+    if (gateState.settings.forceJoin && !isAdmin(env, msg.from.id, gateState)) {
+      const missing = await forceJoinMissing(env, gateState, msg.from.id);
+      if (missing.length) { await sendForceJoin(env, msg.chat.id, missing); return; }
+    }
+  }
   const btnText = String(msg.text || "").trim();
-  if (["📩 Submit Code", "🎁 Referral Code", "❓ How to Redeem", "👤 My Account", "ℹ️ About", "🆘 Help", "🛠 Admin Panel", "📊 Statistics", "📩 Submissions", "🔁 Refer to Group", "➕ Add Group", "👑 Make Admin", "🚫 Block List", "📢 Broadcast", "⚙️ Settings", "⏸ Pause Forward", "▶️ Resume Forward", "🗑 Delete Data", "⬅️ Main Menu"].includes(btnText)) {
+  if (["📩 Submit Code", "🎁 Referral Code", "❓ How to Redeem", "👤 My Account", "ℹ️ About", "🆘 Help", "🛠 Admin Panel", "📊 Statistics", "📩 Submissions", "🔁 Refer to Group", "➕ Add Group", "📣 Add Channel", "👑 Make Admin", "🚫 Block List", "📢 Broadcast", "⚙️ Settings", "🔒 Force Join: OFF", "🔓 Force Join: ON", "⏸ Pause Forward", "▶️ Resume Forward", "🗑 Delete Data", "⬅️ Main Menu"].includes(btnText)) {
     const state = await loadState(env);
     const kb = mainKeyboard(env, state, msg.from && msg.from.id);
     if (btnText === "📩 Submit Code") {
@@ -405,7 +514,7 @@ async function handleUpdate(env, update) {
       await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: out.text, reply_markup: kb });
     } else if (btnText === "👤 My Account") {
       const mine = state.subs.filter((x) => String(x.userId) === String(msg.from && msg.from.id));
-      await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: ["👤 <b>My Account</b>", "", `Name: ${esc((msg.from && msg.from.first_name) || "-")}`, `Username: ${msg.from && msg.from.username ? "@" + esc(msg.from.username) : "-"}`, `User ID: <code>${esc(String((msg.from && msg.from.id) || "-"))}</code>`, `Submitted codes: ${mine.length}`].join("\n"), reply_markup: kb });
+      await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: ["👤 <b>My Account</b>", "", `Name: ${esc((msg.from && msg.from.first_name) || "-")}`, `Username: ${msg.from && msg.from.username ? "@" + esc(msg.from.username) : "-"}`, `User ID: <code>${esc(String((msg.from && msg.from.id) || "-"))}</code>`, `Submitted codes: ${mine.length}`, "", ...(mine.length ? ["<b>Your submissions:</b>", ...mine.slice(-5).reverse().map((x) => `${x.approved ? "✅ Approved / Completed" : x.referred ? "⏳ Pending — referred to group, waiting for confirm" : "⏳ Waiting"} — ${esc(x.value)}`)] : ["No submissions yet. Tap 📩 Submit Code."])].join("\n"), reply_markup: kb });
     } else if (btnText === "ℹ️ About") {
       await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: "ℹ️ <b>About</b>\n\nSubmit your Muse invite link or code and it auto-forwards to our group. New users redeem within 48 hours and Muse credits the reward under its offer terms.\n\nDEV Ansu", reply_markup: kb });
     } else if (btnText === "🆘 Help") {
@@ -427,6 +536,8 @@ async function handleUpdate(env, update) {
         else await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: "🔁 <b>Refer to group</b>\nTap a submission:", reply_markup: { inline_keyboard: last.map((x) => [{ text: `${x.referred ? "✅" : "🆕"} ${x.who} — refer`, callback_data: `admin_refer_${x.at}`, style: "success" }]) } });
       } else if (btnText === "➕ Add Group") {
         await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: ["➕ <b>Add group</b>", "", groupIdOf(env, state) ? "✅ Group is connected. Submitted links auto-forward to the group." : "❌ No group connected yet.", "", "1. Add this bot to your Telegram group", "2. The bot auto-connects that group", "3. Every submitted link then auto-forwards to the group"].join("\n"), reply_markup: akb });
+      } else if (btnText === "📣 Add Channel") {
+        await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: ["📣 <b>Add Channel</b>", "", state.settings.channelId ? "✅ Channel is connected. New orders auto-post there." : "❌ No channel connected yet.", "", "1. Open your Telegram channel", "2. Channel name > Administrators > Add Admin", "3. Add this bot as admin (Post messages permission on)", "4. The bot auto-connects the channel", "", "After that, every new submission posts <b>🆕 New Order</b> in the channel, and completed referrals post there too."].join("\n"), reply_markup: akb });
       } else if (btnText === "👑 Make Admin") {
         const admins = [...new Set([state.settings.adminId, ...(state.settings.admins || [])].filter(Boolean).map(String))];
         await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: ["👑 <b>Make admin</b>", "", "Current admins:", ...admins.map((x) => `• <code>${esc(x)}</code>`), "", "Add: <code>/addadmin USER_ID</code>", "Remove: <code>/removeadmin USER_ID</code>"].join("\n"), reply_markup: akb });
@@ -434,6 +545,10 @@ async function handleUpdate(env, update) {
         await telegram(env, "sendMessage", { chat_id: msg.chat.id, text: state.settings.blocked.length ? "🚫 Block list:\n" + state.settings.blocked.join("\n") + "\n\nUnblock: /unblock USER_ID" : "🚫 No one is blocked.\nBlock: /block USER_ID", reply_markup: akb });
       } else if (btnText === "📢 Broadcast") {
         await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: "📢 Send: <code>/broadcast YOUR_MESSAGE</code>", reply_markup: akb });
+      } else if (btnText.startsWith("🔒 Force Join") || btnText.startsWith("🔓 Force Join")) {
+        state.settings.forceJoin = !state.settings.forceJoin;
+        await saveState(env, state);
+        await telegram(env, "sendMessage", { chat_id: msg.chat.id, text: state.settings.forceJoin ? "🔒 Force Join is ON. Users must join the group and channel and tap Verify Join, or the bot stays locked." : "🔓 Force Join is OFF. Anyone can use the bot.", reply_markup: adminKeyboard(state) });
       } else if (btnText === "⚙️ Settings") {
         await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: ["⚙️ <b>Settings</b>", "", `Forwarding: ${state.settings.paused ? "paused" : "on"}`, `Group: ${groupIdOf(env, state) ? "connected" : "not connected"}`, `Data: ${firebaseReady(env) ? "Firebase" : "temporary"}`, `Blocked: ${state.settings.blocked.length}`].join("\n"), reply_markup: akb });
       } else if (btnText === "⏸ Pause Forward" || btnText === "▶️ Resume Forward") {
@@ -463,7 +578,7 @@ async function handleUpdate(env, update) {
     const state = await loadState(env);
     const userId = String((msg.from && msg.from.id) || "");
     if (!valid) {
-      reply = "Invalid. Send: /submit YOUR_MUSE_LINK\nOnly a muse.ai invite link or code. No other links, passwords or OTPs.";
+      reply = "Invalid link. Just paste your muse.ai invite link or code here — no command needed. No other links, passwords or OTPs.";
     } else if (state.settings.blocked.includes(userId)) {
       reply = "⛔ You are blocked and cannot submit links.";
     } else if (state.settings.paused) {
@@ -474,17 +589,13 @@ async function handleUpdate(env, update) {
       reply = "Group forwarding is not set up yet. Ask the admin to send /admin in the group.";
     } else {
       const who = msg.from && msg.from.username ? "@" + msg.from.username : (msg.from && msg.from.first_name) || "Ekjon user";
-      const sent = await telegram(env, "sendMessage", {
-        chat_id: groupIdOf(env, state),
-        parse_mode: "HTML",
-        disable_web_page_preview: true,
-        text: ["🎁 <b>New Muse referral " + (isLink ? "link" : "code") + "</b>", "", `${isLink ? "Link" : "Code"} from: ${esc(who)}`, isLink ? esc(value) : `<code>${esc(value)}</code>`, "", "New user? Join with this link, then redeem in the Muse app: Settings &gt; Redeem referral code, within 48 hours.", "⚠️ The admin and bot cannot auto-redeem in anyone's account. Tokens come from Muse under its offer terms, no guarantee."].join("\n"),
-        ...(isLink ? { reply_markup: { inline_keyboard: [[premiumBtn(env, "EMOJI_JOIN_ID", "🚀", "Join Muse AI", { url: value }, "success")]] } } : {}),
-      });
-      state.subs.push({ who, userId, value, at: Date.now(), referred: !!sent.ok });
+      const at = Date.now();
+      const sent = await forwardToGroup(env, who, value, state, at);
+      state.subs.push({ who, userId, value, at, referred: !!sent.ok });
       if (sent.ok) state.forwarded += 1;
       await saveState(env, state);
-      reply = sent.ok ? "✅ Your link was auto-forwarded to the group. Tokens come from Muse when a new group user joins and redeems." : "❌ Could not send to the group. Admin, check the bot is in the group.";
+      if (sent.ok) await notifyChannel(env, state, ["🆕 <b>New Order</b>", "", `Referral from: ${esc(who)}`, esc(value), "", "⏳ Status: Pending"].join("\n"));
+      reply = sent.ok ? "✅ Done! Your link was referred to the group.\n\n⏳ Status: Pending. When a new user joins with your link and taps Confirm in the group, it will auto-approve and you will get a message here. Check 👤 My Account anytime." : "❌ Could not send to the group. Admin, check the bot is in the group.";
     }
     await telegram(env, "sendMessage", { chat_id: msg.chat.id, text: reply });
     return;
