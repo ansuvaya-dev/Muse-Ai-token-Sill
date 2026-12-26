@@ -379,9 +379,9 @@ async function handleUpdate(env, update) {
         state.settings.forceJoin = !state.settings.forceJoin;
         await saveState(env, state);
         out = adminPanel(env, state);
-        out.text = (state.settings.forceJoin ? "🔒 Force Join is ON. Users must join the group and channel and tap Verify Join, or the bot stays locked.\n\n" : "🔓 Force Join is OFF. Anyone can use the bot.\n\n") + out.text;
+        out.text = (state.settings.forceJoin && !groupIdOf(env, state) && !state.settings.channelId ? "⚠️ Force Join is ON but no group/channel is connected yet, so nobody will be asked to join. Tap Add group / Add channel first.\n\n" : state.settings.forceJoin ? "🔒 Force Join is ON. Users must join the group and channel and tap Verify Join, or the bot stays locked.\n\n" : "🔓 Force Join is OFF. Anyone can use the bot.\n\n") + out.text;
       } else if (cb.data === "admin_addchannel") {
-        out = { text: ["📣 <b>Add Channel</b>", "", state.settings.channelId ? "✅ Channel is connected. New orders auto-post there." : "❌ No channel connected yet.", "", "1. Open your Telegram channel", "2. Channel name > Administrators > Add Admin", "3. Add this bot as admin (Post messages permission on)", "4. The bot auto-connects the channel", "", "After that, every new submission posts <b>🆕 New Order</b> in the channel, and completed referrals post there too."].join("\n"), reply_markup: adminPanel(env, state).reply_markup };
+        out = { text: ["📣 <b>Add Channel</b>", "", state.settings.channelId ? "✅ Channel is connected. New orders auto-post there." : "❌ No channel connected yet.", "", "1. Open your Telegram channel", "2. Channel name > Administrators > Add Admin", "3. Add this bot as admin (Post messages permission on)", "4. The bot auto-connects the channel", "", "After that, every new submission posts <b>🆕 New Order</b> in the channel, and completed referrals post there too.", "", "Or send your channel username/link to the bot now, like @yourchannel — I will connect it."].join("\n"), reply_markup: adminPanel(env, state).reply_markup }; state.settings.awaiting = "channel"; await saveState(env, state);
       } else if (cb.data === "admin_make") {
         const admins = [...new Set([state.settings.adminId, ...(state.settings.admins || [])].filter(Boolean).map(String))];
         out = { text: ["👑 <b>Make admin</b>", "", "Current admins:", ...admins.map((x) => `• <code>${esc(x)}</code>`), "", "To add a new admin, send:", "<code>/addadmin USER_ID</code>", "", "To remove an admin, send:", "<code>/removeadmin USER_ID</code>"].join("\n"), reply_markup: adminPanel(env, state).reply_markup };
@@ -492,6 +492,7 @@ async function handleUpdate(env, update) {
       await telegram(env, "sendMessage", { chat_id: msg.chat.id, text: sent.ok ? "✅ Group message sent." : "❌ Could not send to the group." });
       return;
     }
+    if (isGroup) { state.settings.groupId = String(msg.chat.id); state.settings.groupUsername = msg.chat.username || state.settings.groupUsername || null; state.settings.groupTitle = msg.chat.title || "Group"; await saveState(env, state); }
     const out = adminPanel(env, state);
     await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", ...out });
     return;
@@ -501,6 +502,26 @@ async function handleUpdate(env, update) {
     return;
   }
 
+  if (!isGroup && msg.from) {
+    const st = await loadState(env);
+    if (st.settings.awaiting && isAdmin(env, msg.from.id, st) && !text.startsWith("/")) {
+      const kind = st.settings.awaiting;
+      const m = String(msg.text || "").match(/(?:t\.me\/|@)([A-Za-z0-9_]{4,})/);
+      if (m) {
+        const chat = await telegram(env, "getChat", { chat_id: "@" + m[1] });
+        if (chat.ok && chat.result) {
+          if (kind === "channel") { st.settings.channelId = String(chat.result.id); st.settings.channelUsername = chat.result.username || m[1]; st.settings.channelTitle = chat.result.title || "Channel"; }
+          else { st.settings.groupId = String(chat.result.id); st.settings.groupUsername = chat.result.username || m[1]; st.settings.groupTitle = chat.result.title || "Group"; }
+          st.settings.awaiting = null;
+          await saveState(env, st);
+          await telegram(env, "sendMessage", { chat_id: msg.chat.id, text: `✅ ${kind === "channel" ? "Channel" : "Group"} connected: @${m[1]}\n\nForce Join: ${st.settings.forceJoin ? "ON" : "OFF"}`, reply_markup: adminKeyboard(st) });
+          return;
+        }
+        await telegram(env, "sendMessage", { chat_id: msg.chat.id, text: "❌ Could not find that. Make sure the bot is admin there and the username is correct, then send it again." });
+        return;
+      }
+    }
+  }
   if (!isGroup && msg.from && !text.startsWith("/admin")) {
     const gateState = await loadState(env);
     if (gateState.settings.forceJoin && !isAdmin(env, msg.from.id, gateState)) {
@@ -543,9 +564,10 @@ async function handleUpdate(env, update) {
         if (!last.length) await telegram(env, "sendMessage", { chat_id: msg.chat.id, text: "No submissions yet, nothing to refer.", reply_markup: akb });
         else await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: "🔁 <b>Refer to group</b>\nTap a submission:", reply_markup: { inline_keyboard: last.map((x) => [{ text: `${x.referred ? "✅" : "🆕"} ${x.who} — refer`, callback_data: `admin_refer_${x.at}`, style: "success" }]) } });
       } else if (btnText === "➕ Add Group") {
+        state.settings.awaiting = "group"; await saveState(env, state);
         await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: ["➕ <b>Add group</b>", "", groupIdOf(env, state) ? "✅ Group is connected. Submitted links auto-forward to the group." : "❌ No group connected yet.", "", "1. Add this bot to your Telegram group", "2. The bot auto-connects that group", "3. Every submitted link then auto-forwards to the group"].join("\n"), reply_markup: akb });
       } else if (btnText === "📣 Add Channel") {
-        await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: ["📣 <b>Add Channel</b>", "", state.settings.channelId ? "✅ Channel is connected. New orders auto-post there." : "❌ No channel connected yet.", "", "1. Open your Telegram channel", "2. Channel name > Administrators > Add Admin", "3. Add this bot as admin (Post messages permission on)", "4. The bot auto-connects the channel", "", "After that, every new submission posts <b>🆕 New Order</b> in the channel, and completed referrals post there too."].join("\n"), reply_markup: akb });
+        await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: ["📣 <b>Add Channel</b>", "", state.settings.channelId ? "✅ Channel is connected. New orders auto-post there." : "❌ No channel connected yet.", "", "1. Open your Telegram channel", "2. Channel name > Administrators > Add Admin", "3. Add this bot as admin (Post messages permission on)", "4. The bot auto-connects the channel", "", "After that, every new submission posts <b>🆕 New Order</b> in the channel, and completed referrals post there too.", "", "Or send your channel username/link here now, like @yourchannel — I will connect it."].join("\n"), reply_markup: akb }); state.settings.awaiting = "channel"; await saveState(env, state);
       } else if (btnText === "👑 Make Admin") {
         const admins = [...new Set([state.settings.adminId, ...(state.settings.admins || [])].filter(Boolean).map(String))];
         await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: ["👑 <b>Make admin</b>", "", "Current admins:", ...admins.map((x) => `• <code>${esc(x)}</code>`), "", "Add: <code>/addadmin USER_ID</code>", "Remove: <code>/removeadmin USER_ID</code>"].join("\n"), reply_markup: akb });
