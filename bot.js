@@ -202,6 +202,18 @@ function mainKeyboard(env, state, userId) {
   if (isAdmin(env, userId, state)) rows.push([{ text: "🛠 Admin Panel" }, { text: "📊 Statistics" }]);
   return { keyboard: rows, resize_keyboard: true, is_persistent: true };
 }
+function adminKeyboard(state) {
+  const paused = state && state.settings && state.settings.paused;
+  return { keyboard: [
+    [{ text: "📊 Statistics" }, { text: "📩 Submissions" }],
+    [{ text: "🔁 Refer to Group" }, { text: "➕ Add Group" }],
+    [{ text: "👑 Make Admin" }, { text: "🚫 Block List" }],
+    [{ text: "📢 Broadcast" }, { text: "⚙️ Settings" }],
+    [{ text: paused ? "▶️ Resume Forward" : "⏸ Pause Forward" }, { text: "🗑 Delete Data" }],
+    [{ text: "⬅️ Main Menu" }],
+  ], resize_keyboard: true, is_persistent: true };
+}
+
 function welcomeMessage(env, state, msg) {
   const name = esc((msg.from && msg.from.first_name) || "friend");
   return {
@@ -380,7 +392,7 @@ async function handleUpdate(env, update) {
   }
 
   const btnText = String(msg.text || "").trim();
-  if (["📩 Submit Code", "🎁 Referral Code", "❓ How to Redeem", "👤 My Account", "ℹ️ About", "🆘 Help", "🛠 Admin Panel", "📊 Statistics"].includes(btnText)) {
+  if (["📩 Submit Code", "🎁 Referral Code", "❓ How to Redeem", "👤 My Account", "ℹ️ About", "🆘 Help", "🛠 Admin Panel", "📊 Statistics", "📩 Submissions", "🔁 Refer to Group", "➕ Add Group", "👑 Make Admin", "🚫 Block List", "📢 Broadcast", "⚙️ Settings", "⏸ Pause Forward", "▶️ Resume Forward", "🗑 Delete Data", "⬅️ Main Menu"].includes(btnText)) {
     const state = await loadState(env);
     const kb = mainKeyboard(env, state, msg.from && msg.from.id);
     if (btnText === "📩 Submit Code") {
@@ -398,9 +410,39 @@ async function handleUpdate(env, update) {
       await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: "ℹ️ <b>About</b>\n\nSubmit your Muse invite link or code and it auto-forwards to our group. New users redeem within 48 hours and Muse credits the reward under its offer terms.\n\nDEV Ansu", reply_markup: kb });
     } else if (btnText === "🆘 Help") {
       await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: "🆘 <b>Help</b>\n\n1. Tap 📩 Submit Code\n2. Paste your Muse invite link or code\n3. It auto-forwards to the group\n\nNew users: redeem in Muse &gt; Settings &gt; Redeem referral code within 48 hours.", reply_markup: kb });
-    } else if (isAdmin(env, msg.from && msg.from.id, state)) {
-      const out = adminPanel(env, state);
+    } else if (btnText === "⬅️ Main Menu") {
+      const out = welcomeMessage(env, state, msg);
       await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", ...out });
+    } else if (isAdmin(env, msg.from && msg.from.id, state)) {
+      const akb = adminKeyboard(state);
+      const panel = adminPanel(env, state);
+      if (btnText === "🛠 Admin Panel" || btnText === "📊 Statistics") {
+        await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: panel.text, reply_markup: akb });
+      } else if (btnText === "📩 Submissions") {
+        const last = state.subs.slice(-10).reverse();
+        await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: last.length ? "📩 <b>Latest submissions</b>\n\n" + last.map((x,i)=>`${i+1}. ${esc(x.who)} (${esc(x.userId)})\n${esc(x.value)}`).join("\n\n") : "No submissions yet.", reply_markup: akb });
+      } else if (btnText === "🔁 Refer to Group") {
+        const last = state.subs.slice(-5).reverse();
+        if (!last.length) await telegram(env, "sendMessage", { chat_id: msg.chat.id, text: "No submissions yet, nothing to refer.", reply_markup: akb });
+        else await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: "🔁 <b>Refer to group</b>\nTap a submission:", reply_markup: { inline_keyboard: last.map((x) => [{ text: `${x.referred ? "✅" : "🆕"} ${x.who} — refer`, callback_data: `admin_refer_${x.at}`, style: "success" }]) } });
+      } else if (btnText === "➕ Add Group") {
+        await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: ["➕ <b>Add group</b>", "", groupIdOf(env, state) ? "✅ Group is connected. Submitted links auto-forward to the group." : "❌ No group connected yet.", "", "1. Add this bot to your Telegram group", "2. The bot auto-connects that group", "3. Every submitted link then auto-forwards to the group"].join("\n"), reply_markup: akb });
+      } else if (btnText === "👑 Make Admin") {
+        const admins = [...new Set([state.settings.adminId, ...(state.settings.admins || [])].filter(Boolean).map(String))];
+        await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: ["👑 <b>Make admin</b>", "", "Current admins:", ...admins.map((x) => `• <code>${esc(x)}</code>`), "", "Add: <code>/addadmin USER_ID</code>", "Remove: <code>/removeadmin USER_ID</code>"].join("\n"), reply_markup: akb });
+      } else if (btnText === "🚫 Block List") {
+        await telegram(env, "sendMessage", { chat_id: msg.chat.id, text: state.settings.blocked.length ? "🚫 Block list:\n" + state.settings.blocked.join("\n") + "\n\nUnblock: /unblock USER_ID" : "🚫 No one is blocked.\nBlock: /block USER_ID", reply_markup: akb });
+      } else if (btnText === "📢 Broadcast") {
+        await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: "📢 Send: <code>/broadcast YOUR_MESSAGE</code>", reply_markup: akb });
+      } else if (btnText === "⚙️ Settings") {
+        await telegram(env, "sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text: ["⚙️ <b>Settings</b>", "", `Forwarding: ${state.settings.paused ? "paused" : "on"}`, `Group: ${groupIdOf(env, state) ? "connected" : "not connected"}`, `Data: ${firebaseReady(env) ? "Firebase" : "temporary"}`, `Blocked: ${state.settings.blocked.length}`].join("\n"), reply_markup: akb });
+      } else if (btnText === "⏸ Pause Forward" || btnText === "▶️ Resume Forward") {
+        state.settings.paused = btnText.startsWith("⏸");
+        await saveState(env, state);
+        await telegram(env, "sendMessage", { chat_id: msg.chat.id, text: state.settings.paused ? "⏸ Forwarding paused." : "▶️ Forwarding resumed.", reply_markup: adminKeyboard(state) });
+      } else if (btnText === "🗑 Delete Data") {
+        await telegram(env, "sendMessage", { chat_id: msg.chat.id, text: "🗑 Delete all submission data? Tap to confirm.", reply_markup: { inline_keyboard: [[{ text: "✅ Yes, delete all", callback_data: "admin_clear_yes", style: "danger" }]] } });
+      }
     } else {
       await telegram(env, "sendMessage", { chat_id: msg.chat.id, text: "⛔ This panel is for admins only.", reply_markup: kb });
     }
