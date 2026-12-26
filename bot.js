@@ -248,7 +248,7 @@ async function forceJoinMissing(env, state, userId) {
   const targets = [];
   const gid = groupIdOf(env, state);
   if (gid) targets.push({ id: gid, username: state.settings.groupUsername, label: "👥 Join Group" });
-  if (state.settings.channelId) targets.push({ id: state.settings.channelId, username: state.settings.channelUsername, label: "📣 Join Channel" });
+  if (state.settings.channelId) targets.push({ id: state.settings.channelId, username: state.settings.channelUsername, label: "📢 Join Updates Channel" });
   const missing = [];
   for (const t of targets) {
     const r = await telegram(env, "getChatMember", { chat_id: t.id, user_id: userId });
@@ -259,10 +259,13 @@ async function forceJoinMissing(env, state, userId) {
   }
   return missing;
 }
-async function sendForceJoin(env, chatId, missing) {
-  const rows = missing.filter((m) => m.url).map((m) => [{ text: m.label, url: m.url, style: "primary" }]);
-  rows.push([{ text: "✅ Verify Join", callback_data: "verify_join", style: "success" }]);
-  await telegram(env, "sendMessage", { chat_id: chatId, parse_mode: "HTML", text: ["🔒 <b>Bot Locked</b>", "", "To use this bot, first join our group and channel below.", "After joining, tap <b>✅ Verify Join</b>.", "", "Join na korle bot unlock hobe na."].join("\n"), reply_markup: { inline_keyboard: rows } });
+async function sendForceJoin(env, chatId, missing, state) {
+  const rows = missing.filter((m) => m.url).map((m) => [{ text: m.label, url: m.url }]);
+  rows.push([{ text: "✅ I Have Joined", callback_data: "verify_join" }]);
+  const names = [];
+  if (state && state.settings.groupUsername) names.push("@" + state.settings.groupUsername);
+  if (state && state.settings.channelUsername) names.push("@" + state.settings.channelUsername);
+  await telegram(env, "sendMessage", { chat_id: chatId, parse_mode: "HTML", text: ["⛔ <b>Join our group & channel to use this bot!</b>", "", `Please join ${names.length ? esc(names.join(" and ")) : "below"} to unlock instant access to the Muse referral bot.`, "", "After joining, tap ✅ <i>I Have Joined</i> below."].join("\n"), reply_markup: { inline_keyboard: rows } });
 }
 async function handleUpdate(env, update) {
   if (update.my_chat_member) {
@@ -318,7 +321,7 @@ async function handleUpdate(env, update) {
     if (cb.data === "verify_join") {
       const state = await loadState(env);
       const missing = await forceJoinMissing(env, state, cb.from && cb.from.id);
-      if (missing.length) { await sendForceJoin(env, chatId, missing); return; }
+      if (missing.length) { await sendForceJoin(env, chatId, missing, state); return; }
       const fakeMsg = { chat: { id: chatId, type: "private" }, from: cb.from };
       const out = welcomeMessage(env, state, fakeMsg);
       await telegram(env, "sendMessage", { chat_id: chatId, parse_mode: "HTML", text: "✅ Verified! Bot unlocked.\n\n" + out.text, reply_markup: out.reply_markup });
@@ -526,7 +529,7 @@ async function handleUpdate(env, update) {
     const gateState = await loadState(env);
     if (gateState.settings.forceJoin && !isAdmin(env, msg.from.id, gateState)) {
       const missing = await forceJoinMissing(env, gateState, msg.from.id);
-      if (missing.length) { await sendForceJoin(env, msg.chat.id, missing); return; }
+      if (missing.length) { await sendForceJoin(env, msg.chat.id, missing, gateState); return; }
     }
   }
   const btnText = String(msg.text || "").trim();
