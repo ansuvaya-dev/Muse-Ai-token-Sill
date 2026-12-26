@@ -139,13 +139,14 @@ async function forwardToGroup(env, who, value, state) {
 function adminPanel(env, state) {
   const paused = state.settings.paused;
   return {
-    text: ["🛠 <b>Admin Panel</b>", "", `Total submissions: ${state.subs.length}`, `Forwarded to group: ${state.forwarded}`, `Forward: ${paused ? "⏸ Paused" : "▶️ On"}`, `Blocked users: ${state.settings.blocked.length} users`, `Group: ${groupIdOf(env, state) ? "set" : "not set"}`, `Data storage: ${firebaseReady(env) ? "Firebase" : env.BOT_KV ? "permanent (KV)" : "temporary"}`].join("\n"),
+    text: ["🛠 <b>Admin Panel</b>", "", `Total submissions: ${state.subs.length}`, `Forwarded to group: ${state.forwarded}`, `Forward: ${paused ? "⏸ Paused" : "▶️ On"}`, `Blocked users: ${state.settings.blocked.length} users`, `Group: ${groupIdOf(env, state) ? "✅ connected — submitted links auto-forward to the group" : "❌ not connected — tap Add group below"}`, `Data storage: ${firebaseReady(env) ? "Firebase" : env.BOT_KV ? "permanent (KV)" : "temporary"}`].join("\n"),
     reply_markup: { inline_keyboard: [
       [{ text: "📊 Stats", callback_data: "admin_stats", style: "primary" }, { text: "📩 Latest submissions", callback_data: "admin_list", style: "primary" }],
       [{ text: paused ? "▶️ Resume forwarding" : "⏸ Pause forwarding", callback_data: "admin_toggle", style: paused ? "success" : "danger" }],
       [{ text: "🔁 Refer to group", callback_data: "admin_refer", style: "success" }, { text: "🚫 Block list", callback_data: "admin_blocked", style: "primary" }],
       [{ text: "📢 Group message", callback_data: "admin_broadcast", style: "primary" }, { text: "⚙️ Settings", callback_data: "admin_settings", style: "primary" }],
-      [{ text: "👑 Make admin", callback_data: "admin_make", style: "primary" }, { text: "🗑 Delete all data", callback_data: "admin_clear", style: "danger" }],
+      [{ text: "➕ Add group", callback_data: "admin_addgroup", style: "success" }, { text: "👑 Make admin", callback_data: "admin_make", style: "primary" }],
+      [{ text: "🗑 Delete all data", callback_data: "admin_clear", style: "danger" }],
     ]},
   };
 }
@@ -193,6 +194,23 @@ function howMessage(env) {
 }
 
 async function handleUpdate(env, update) {
+  if (update.my_chat_member) {
+    const m = update.my_chat_member;
+    const chat = m.chat || {};
+    const status = m.new_chat_member && m.new_chat_member.status;
+    if (chat.type === "group" || chat.type === "supergroup") {
+      const state = await loadState(env);
+      if (["member", "administrator", "creator"].includes(status)) {
+        state.settings.groupId = String(chat.id);
+        await saveState(env, state);
+        await telegram(env, "sendMessage", { chat_id: chat.id, text: "✅ Group connected. Submitted Muse referral links will auto-forward here.\n\nAdmin: send /admin in this group to open the admin panel." });
+      } else if ((status === "left" || status === "kicked") && String(state.settings.groupId) === String(chat.id)) {
+        state.settings.groupId = null;
+        await saveState(env, state);
+      }
+    }
+    return;
+  }
   const msg = update.message;
   const cb = update.callback_query;
 
@@ -243,13 +261,15 @@ async function handleUpdate(env, update) {
           if (sent.ok) { sub.referred = true; state.forwarded += 1; await saveState(env, state); }
           out = { text: sent.ok ? `✅ ${esc(sub.who)}'s link was referred to the group.` : "❌ Could not send to the group.", reply_markup: adminPanel(env, state).reply_markup };
         }
+      } else if (cb.data === "admin_addgroup") {
+        out = { text: ["➕ <b>Add group</b>", "", groupIdOf(env, state) ? "✅ Group is connected. Submitted links auto-forward to the group." : "❌ No group connected yet.", "", "1. Add this bot to your Telegram group", "2. The bot auto-connects that group", "3. After that, every submitted link auto-forwards to the group", "", "To change the group, add the bot to the new group and send /admin there."].join("\n"), reply_markup: adminPanel(env, state).reply_markup };
       } else if (cb.data === "admin_make") {
         const admins = [...new Set([state.settings.adminId, ...(state.settings.admins || [])].filter(Boolean).map(String))];
         out = { text: ["👑 <b>Make admin</b>", "", "Current admins:", ...admins.map((x) => `• <code>${esc(x)}</code>`), "", "To add a new admin, send:", "<code>/addadmin USER_ID</code>", "", "To remove an admin, send:", "<code>/removeadmin USER_ID</code>"].join("\n"), reply_markup: adminPanel(env, state).reply_markup };
       } else if (cb.data === "admin_broadcast") {
         out = { text: "📢 To send a group message, send:\n\n<code>/broadcast YOUR_MESSAGE</code>", reply_markup: adminPanel(env, state).reply_markup };
       } else if (cb.data === "admin_settings") {
-        out = { text: ["⚙️ <b>Settings</b>", "", `Forward: ${state.settings.paused ? "paused" : "on"}`, `Group: ${groupIdOf(env, state) ? "set" : "not set"}`, `Data: ${firebaseReady(env) ? "Firebase" : "not set"}`, `Admin (${esc(env.ADMIN_CHAT_ID || state.settings.adminId || "not set")})`, `Block: ${state.settings.blocked.length} users`, "", "Block: /block USER_ID", "Unblock: /unblock USER_ID", "Group message: /broadcast MESSAGE"].join("\n"), reply_markup: adminPanel(env, state).reply_markup };
+        out = { text: ["⚙️ <b>Settings</b>", "", `Forward: ${state.settings.paused ? "paused" : "on"}`, `Group: ${groupIdOf(env, state) ? "✅ connected — submitted links auto-forward to the group" : "❌ not connected — tap Add group below"}`, `Data: ${firebaseReady(env) ? "Firebase" : "not set"}`, `Admin (${esc(env.ADMIN_CHAT_ID || state.settings.adminId || "not set")})`, `Block: ${state.settings.blocked.length} users`, "", "Block: /block USER_ID", "Unblock: /unblock USER_ID", "Group message: /broadcast MESSAGE"].join("\n"), reply_markup: adminPanel(env, state).reply_markup };
       } else if (cb.data === "admin_clear") {
         out = { text: "🗑 Delete all submission data? Tap below to confirm.", reply_markup: { inline_keyboard: [[{ text: "✅ Yes, delete all", callback_data: "admin_clear_yes", style: "danger" }],[{ text: "⬅️ No, back to panel", callback_data: "admin_stats", style: "primary" }]] } };
       } else if (cb.data === "admin_clear_yes") {
@@ -402,15 +422,23 @@ async function handleUpdate(env, update) {
   });
 }
 
+const BOT_COMMANDS = [
+  { command: "start", description: "Start the bot" },
+  { command: "submit", description: "Submit your Muse invite link" },
+  { command: "code", description: "Show referral code" },
+  { command: "how", description: "How to redeem" },
+];
+async function setCommands(env) {
+  for (const scope of [undefined, { type: "all_private_chats" }, { type: "all_group_chats" }, { type: "all_chat_administrators" }]) {
+    await telegram(env, "setMyCommands", scope ? { commands: BOT_COMMANDS, scope } : { commands: BOT_COMMANDS });
+  }
+  await telegram(env, "setChatMenuButton", { menu_button: { type: "commands" } });
+}
 export async function autoSetup(env) {
   const base = env.RENDER_EXTERNAL_URL;
   if (!base || !env.BOT_TOKEN) return;
-  await telegram(env, "setWebhook", { url: `${base.replace(/\/$/, "")}/telegram`, secret_token: await secretOf(env), allowed_updates: ["message", "callback_query"] });
-  await telegram(env, "setMyCommands", { commands: [
-    { command: "start", description: "Start the bot" },
-    { command: "admin", description: "Admin panel" },
-    { command: "id", description: "Show chat ID" },
-  ] });
+  await telegram(env, "setWebhook", { url: `${base.replace(/\/$/, "")}/telegram`, secret_token: await secretOf(env), allowed_updates: ["message", "callback_query", "my_chat_member"] });
+  await setCommands(env);
 }
 export default {
   async fetch(request, env) {
@@ -438,20 +466,11 @@ export default {
       const result = await telegram(env, "setWebhook", {
         url: webhookUrl,
         secret_token: await secretOf(env),
-        allowed_updates: ["message", "callback_query"],
+        allowed_updates: ["message", "callback_query", "my_chat_member"],
       });
       if (result.ok) {
         // Bot er menu te command gula dekhabe, user ke type korte hobe na.
-        await telegram(env, "setMyCommands", {
-          commands: [
-            { command: "start", description: "Muse referral code nao" },
-            { command: "code", description: "Show code again" },
-            { command: "how", description: "Kivabe token nibo" },
-            { command: "submit", description: "Send my link to the group" },
-            { command: "id", description: "Group chat id dekho (admin)" },
-            { command: "admin", description: "Admin panel (admins only)" },
-          ],
-        });
+        await setCommands(env);
         await telegram(env, "setMyShortDescription", {
           short_description: "Get a Muse AI referral code and redeem within 48 hours. DEV Ansu",
         });
